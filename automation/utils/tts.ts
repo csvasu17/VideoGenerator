@@ -24,7 +24,9 @@ export async function generateWithAzureOpenAI(
   // Prefer dedicated TTS resource vars; fall back to main Azure vars
   const endpoint    = (process.env['AZURE_OPENAI_TTS_ENDPOINT'] ?? process.env['AZURE_OPENAI_ENDPOINT']!).replace(/\/$/, '');
   const apiKey      = process.env['AZURE_OPENAI_TTS_KEY'] ?? process.env['AZURE_OPENAI_API_KEY']!;
-  const apiVersion  = process.env['OPENAI_API_VERSION'] ?? '2025-01-01-preview';
+  // TTS-specific version first: the shared OPENAI_API_VERSION (used by chat) can be
+  // too old for the TTS resource, which then 404s and silently falls back to SAPI.
+  const apiVersion  = process.env['AZURE_OPENAI_TTS_API_VERSION'] ?? process.env['OPENAI_API_VERSION'] ?? '2025-01-01-preview';
   // model param = the TTS deployment name (e.g. "tts-hd", "tts-1-hd")
   const deployment  = model;
 

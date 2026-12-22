@@ -35,6 +35,7 @@ const CRF         = getArg('--crf',        '23');
 const SCALE       = getArg('--scale',      '1');
 const CONCURRENCY = getArg('--concurrency', '1');
 const CHUNK_SIZE  = parseInt(getArg('--chunk-size', '75'), 10);
+const PORT        = getArg('--port', '4000');
 
 // Locate FFmpeg (check PATH first, then common install locations)
 function findFfmpeg(): string {
@@ -72,7 +73,7 @@ function buildRenderCmd(
     `--crf=${CRF}`,
     `--public-dir="${publicDirFwd}"`,
     `--concurrency=${CONCURRENCY}`,
-    '--port=4000',
+    `--port=${PORT}`,
     '--timeout=120000',
   ];
   if (parseFloat(SCALE) !== 1) parts.push(`--scale=${SCALE}`);

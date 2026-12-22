@@ -74,7 +74,11 @@ export async function analyzeScene(
 
       const response = await azureClient.chat.completions.create({
         model:                 process.env['AZURE_OPENAI_DEPLOYMENT'] ?? 'gpt-4.1',
-        max_completion_tokens: 300,
+        // 300 was too tight for gpt-5-mini: hidden reasoning tokens count against this
+        // budget even at reasoning_effort:'low', and a long embedded PRODUCT_CONTEXT could
+        // exhaust it entirely, leaving an empty response that silently fell back to the
+        // generic "Screen N." narration below (see memory: gpt5mini-reasoning-tokens-bug).
+        max_completion_tokens: 1200,
         reasoning_effort:      'low',
         messages: [
           { role: 'system', content: prompt },

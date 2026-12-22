@@ -31,6 +31,8 @@
     "manual-recording:enterprise": "ts-node --project tsconfig.scripts.json automation/manual-recording-to-enterprise.ts",
     "manual-recording:teaser": "ts-node --project tsconfig.scripts.json automation/manual-recording-to-teaser.ts",
     "manual-recording:fix-demo": "ts-node --project tsconfig.scripts.json automation/fix-manual-recording-demo.ts",
+    "shiftline:demo": "ts-node --project tsconfig.scripts.json automation/build-shiftline-demo.ts",
+    "enterprise:teaser": "ts-node --project tsconfig.scripts.json automation/enterprise-to-teaser.ts",
     "broll:download": "ts-node --project tsconfig.scripts.json automation/download-broll-videos.ts",
     "broll:register": "ts-node --project tsconfig.scripts.json automation/register-broll-videos.ts",
     "broll:premium": "ts-node --project tsconfig.scripts.json automation/download-broll-premium.ts",

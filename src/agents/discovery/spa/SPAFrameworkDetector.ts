@@ -76,6 +76,20 @@ const DETECTION_SCRIPT = /* js */ `(() => {
     return { framework: 'react-router', isHashBased: false, confidence: 'medium' };
   }
 
+  // ── Generic hash-routing fallback ────────────────────────────────────────
+  // No named framework matched (hand-rolled/vanilla-JS SPAs — no React/Vue/
+  // Angular/Next.js globals at all — are a real, encountered case, not just a
+  // theoretical one). The '#/path' / '#!/path' convention checked above for
+  // Angular is a router-agnostic signal on its own: apply it regardless of
+  // framework so a plain hash-routed app isn't treated as a single static
+  // page (which silently collapses every seeded route to one BFS node).
+  const hashLooksLikeARoute = w.location.hash.length > 1 && (
+    w.location.hash.startsWith('#/') || w.location.hash.startsWith('#!/')
+  );
+  if (hashLooksLikeARoute) {
+    return { framework: 'unknown', isHashBased: true, confidence: 'medium' };
+  }
+
   return { framework: 'unknown', isHashBased: false, confidence: 'low' };
 })()`;
 

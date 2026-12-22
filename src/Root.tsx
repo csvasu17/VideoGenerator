@@ -489,6 +489,79 @@ export const RemotionRoot: React.FC = () => (
     />
 
     {/*
+      ── EnterpriseTeaserVideo ────────────────────────────────────────────────
+      Teaser-shaped cut of an already-built ROOT-LEVEL Enterprise package (the
+      fully-automated pipeline:enterprise output, meta.templateId === 'enterprise'):
+      reuses its curated real per-role scenes + B-roll, re-cut into a short
+      hook → glimpse montage → benefit → outro teaser arc, with its own fresh
+      (much shorter) narration. Sibling of ManualRecordingTeaserVideo above,
+      which does the same job one level above the Manual Recording bridge
+      instead of the root-level Enterprise package.
+      Data source: out/<slug>/teaser/demo-package.json + teaser/voice-script.json
+      — deliberately NOT the root-level demo-package.json (belongs to the
+      automated Enterprise pipeline) nor the native Teaser pipeline's own
+      root-level output.
+      Produced by: automation/enterprise-to-teaser.ts
+    */}
+    <Composition
+      id="EnterpriseTeaserVideo"
+      component={TeaserVideo}
+      durationInFrames={240}
+      fps={30}
+      width={1920}
+      height={1080}
+      defaultProps={{
+        teaserBroll:    [],
+        teaserFeatures: [],
+        teaserOutro:    { from: 90, durationInFrames: 150, productName: 'Your Product', tagline: 'Run enterprise-to-teaser.ts first' },
+      } as TeaserVideoProps}
+      calculateMetadata={async () => {
+        try {
+          const response = await fetch(staticFile('teaser/demo-package.json'));
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const pkg = await response.json() as any;
+
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const teaserFeatures = (pkg.teaserFeatures ?? []).map((s: any) => ({
+            ...s,
+            screenshotPath: String(s.screenshotPath ?? '').replace(/\\/g, '/'),
+            recordingPath:  s.recordingPath ? String(s.recordingPath).replace(/\\/g, '/') : undefined,
+          }));
+
+          let voiceScript: VoiceScript | undefined;
+          try {
+            const ts = Date.now();
+            const vsRes = await fetch(staticFile('teaser/voice-script.json') + '?t=' + ts);
+            if (vsRes.ok) {
+              voiceScript = await vsRes.json() as VoiceScript;
+              voiceScript.loadedAt = ts;
+            }
+          } catch { /* voice-script.json is optional */ }
+
+          const loaded: TeaserVideoProps = {
+            teaserBroll:    pkg.teaserBroll ?? [],
+            teaserFeatures,
+            teaserOutro:    pkg.teaserOutro,
+            teaserMusic:    pkg.teaserMusic,
+            voiceScript,
+          } as unknown as TeaserVideoProps;
+
+          const durationInFrames =
+            loaded.teaserOutro.from + loaded.teaserOutro.durationInFrames;
+          return { props: loaded, durationInFrames };
+        } catch {
+          const stub: TeaserVideoProps = {
+            teaserBroll:    [],
+            teaserFeatures: [],
+            teaserOutro:    { from: 90, durationInFrames: 150, productName: 'Your Product', tagline: 'Run enterprise-to-teaser.ts first' },
+          };
+          return { props: stub, durationInFrames: 240 };
+        }
+      }}
+    />
+
+    {/*
       ── RoleTransitionCard ─────────────────────────────────────────────────────
       Short title card rendered between each role's footage in the exhaustive
       Agent Recording walkthrough (automation/record-agent-exhaustive.ts).

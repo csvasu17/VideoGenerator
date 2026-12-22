@@ -237,6 +237,30 @@ const RECORDING_FIXES: Record<string, RecordingFixSet> = {
     // recordingStartSec+~96s (the Launch button) and +~101s (EHR connecting) before
     // trusting a shorter draft.
   },
+  'fleet360': {
+    // Full 38-scene frame-verification pass (extracted frames at every scene's
+    // recordingStartSec, several with multiple samples across the window, and
+    // compared against narration). Found the SAME two failure patterns as
+    // acl-ai-gateway/sdlc-playground, at larger scale — 7 scenes' narration
+    // described content that never matched what's on screen (not a boundary
+    // offset issue in most cases — the vision pass just mislabeled the scene
+    // outright, e.g. "Comfort Insights"/"Accuracy Report" narration over real
+    // Alarms-triage and AI-Predict-queue footage), plus 8 more with the
+    // generic "Screen N." placeholder (AI vision analysis failed) needing
+    // hand-written narration. All 15 fixed directly in voice-script.json
+    // (text rewritten to describe what the frames actually show, sized to
+    // each scene's real raw duration from scenes.json so the resynthesized
+    // audio doesn't overrun), with mr-scene-{4,6,15,16,18,20,21,25,26,27,31,
+    // 32,34,35,38}.mp3 regenerated in place. No startOffsetSec needed — every
+    // mismatch found was a wrong LABEL on genuinely fine footage, not a
+    // partway-through-the-window content change.
+    excludedIndexes: [
+      2, // mr-scene-3 — a plain continuation of mr-scene-2's dashboard (contiguous
+         // startSec, same screen, same "Refresh"-free content); scene detection split
+         // one dwell into two, and the AI vision pass on this half failed (generic
+         // "Screen 3." placeholder). Genuinely redundant, not a fixable mislabel.
+    ],
+  },
 };
 
 const ACTIVE_FIXES: RecordingFixSet = RECORDING_FIXES[APP_SLUG] ?? {};
