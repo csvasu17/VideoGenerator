@@ -173,8 +173,31 @@ async function performQuickAccessLogin(page: Page, index: number, roleName?: str
   // Quick Access cards pre-fill credentials but do not auto-submit.
   // Wait for the fields to be populated then click the submit button.
   await page.waitForTimeout(600);
-  const submitSelector = 'button[type="submit"], input[type="submit"], .signin-btn, button:has-text("Login"), button:has-text("Sign In"), button:has-text("Log in")';
-  await page.locator(submitSelector).first().click().catch(() => {});
+  // Try specific, semantically-meaningful selectors BEFORE the generic
+  // `button[type="submit"]` catch-all. Confirmed live against a real app: its
+  // login form has SEVERAL type="submit" buttons (a theme-toggle/back icon
+  // button earlier in the DOM, THEN the real "Login to Portal" button) — a
+  // single combined-selector `.first()` matches in DOCUMENT order, not by
+  // which alternative in the selector list is most specific, so it silently
+  // clicked the decoy icon button and left the form filled but never
+  // submitted. Trying the specific selectors as separate locators, in order,
+  // avoids that trap; the broad type="submit" selector is now the last resort.
+  const specificSubmitSelectors = [
+    '.signin-btn', 'button:has-text("Login to Portal")', 'button:has-text("Sign In")',
+    'button:has-text("Log in")', 'button:has-text("Login")',
+  ];
+  let didSubmit = false;
+  for (const sel of specificSubmitSelectors) {
+    const btn = page.locator(sel).first();
+    if (await btn.count().catch(() => 0) > 0) {
+      await btn.click().catch(() => {});
+      didSubmit = true;
+      break;
+    }
+  }
+  if (!didSubmit) {
+    await page.locator('button[type="submit"], input[type="submit"]').first().click().catch(() => {});
+  }
 
   // Wait for the picker to actually go away — NOT "URL no longer contains
   // login/signin" or "password field detached". Both of those resolve instantly

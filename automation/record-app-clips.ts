@@ -1225,6 +1225,31 @@ async function recordClip(
         }
       }
     }
+
+    // Some SPAs render a fully authenticated shell (no login redirect, no password
+    // field) but still silently bounce a hard page-load of a deep route back to a
+    // default page (e.g. dashboard) even with a valid session — client-side-only
+    // route guards that only trust in-app navigation. The checks above see "no
+    // login" and call that success, so the wrong page would otherwise get recorded
+    // and saved under this route's id. Confirmed on ACLRCM/ClaimAndDenial: a plain
+    // page.goto() to a deep route always bounces to /dashboard, while the identical
+    // path reached via client-side navigation (History API + popstate, mirroring
+    // how the app's own <Link> clicks navigate) renders correctly. Try that once
+    // before accepting a route we clearly didn't land on.
+    if (!loginRedirect && hasLoginForm === 0 && !stillOnPicker) {
+      const expectedPath = (() => { try { return new URL(plan.targetUrl).pathname.replace(/\/$/, ''); } catch { return null; } })();
+      const landedPath   = (() => { try { return new URL(landedUrl!).pathname.replace(/\/$/, ''); } catch { return ''; } })();
+      if (expectedPath && landedPath !== expectedPath) {
+        console.warn(`    ⚠ Landed on "${landedPath}" instead of "${expectedPath}" with no login redirect — retrying via client-side navigation…`);
+        await page.evaluate((path) => {
+          window.history.pushState({}, '', path);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        }, expectedPath);
+        await page.waitForTimeout(2000);
+        landedUrl = page.url();
+      }
+    }
+
     if (loginRedirect || hasLoginForm > 0 || stillOnPicker) {
       // Don't close liveCtx (shared) — only close the page
       if (ownCtx) await ctx.close(); else await page.close();

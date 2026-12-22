@@ -60,6 +60,15 @@ const APP_URL      = (process.env['APP_URL'] ?? 'http://localhost:3000').replace
 const LOGIN_TYPE    = (process.env['LOGIN_TYPE'] === '2' ? '2' : process.env['LOGIN_TYPE'] === '0' ? '0' : '1') as '0' | '1' | '2';
 const APP_USERNAME  = process.env['APP_USERNAME'] ?? '';
 const APP_PASSWORD  = process.env['APP_PASSWORD'] ?? '';
+// LOGIN_TYPE=1 apps that have a genuinely separate real account per role
+// (distinct login, distinct server-side permissions) — JSON string keyed by
+// the exact role name as it appears in APP_ROUTE_MAP, e.g.
+// {"Sam Admin": {"username": "sam@payer.com", "password": "demo123"}, ...}
+let roleCredentials: Record<string, { username: string; password: string }> | undefined;
+try {
+  const raw = process.env['APP_ROLE_CREDENTIALS'];
+  if (raw) roleCredentials = JSON.parse(raw);
+} catch { /* proceed without per-role credentials */ }
 const APP_LOGIN_PATH = (process.env['APP_LOGIN_PATH'] ?? '/login').replace(/^\//, '');
 const LOGIN_URL = APP_LOGIN_PATH
   ? `${APP_URL}/${APP_LOGIN_PATH}`
@@ -79,6 +88,35 @@ const APP_ROUTE_MAP_RAW = process.env['APP_ROUTE_MAP'] ?? '{}';
 let routeMap: Record<string, string> = {};
 try { if (APP_ROUTE_MAP_RAW) routeMap = JSON.parse(APP_ROUTE_MAP_RAW); } catch { /* proceed with no route map */ }
 
+// DiscoveryAgent's own excludePatterns default (logout/delete/binary-file links) — duplicated
+// here rather than imported (same deliberate-duplication convention as interactionSafety.ts's
+// RISKY_HREF_PATTERNS) so this list can carry app-specific additions without ever losing the
+// base safety patterns: DiscoveryAgent.discover()'s options spread REPLACES excludePatterns
+// wholesale rather than merging it, so passing a bare custom array here would silently drop
+// the logout/delete protection.
+const DEFAULT_DISCOVERY_EXCLUDE_PATTERNS: RegExp[] = [
+  /\/logout/i, /\/signout/i, /\/sign-out/i,
+  /\/delete/i, /\/destroy/i, /\/remove/i,
+  /\.pdf$/i,   /\.csv$/i,   /\.xlsx?$/i,
+  /\.(png|jpg|jpeg|gif|svg|ico|woff2?)$/i,
+  /^mailto:/i, /^tel:/i,    /^javascript:/i,
+];
+// AGENT_EXCLUDE_URL_PATTERNS_EXTRA — JSON array of regex source strings, merged on top of the
+// defaults above. Exists so a page-heavy app (e.g. a device registry with dozens of near-
+// identical detail pages) can be capped to a representative sample without that sample
+// crowding out other route TYPES (sites, users, settings, …) under the shared maxPages budget —
+// discover()'s BFS has no per-route-pattern fanout limit, so one link-rich list page can
+// otherwise consume nearly the whole per-role page budget before other routes are ever reached.
+const excludePatternsExtra: RegExp[] = (() => {
+  const raw = process.env['AGENT_EXCLUDE_URL_PATTERNS_EXTRA'];
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === 'string').map(p => new RegExp(p, 'i')) : [];
+  } catch { return []; }
+})();
+const discoveryExcludePatterns = [...DEFAULT_DISCOVERY_EXCLUDE_PATTERNS, ...excludePatternsExtra];
+
 const AGENT_DIR       = path.join(OUT_DIR, 'agent-recording');
 const REPORT_PATH     = path.join(OUT_DIR, 'agent-safety-report.json');
 const WALKTHROUGH_PATH = path.join(AGENT_DIR, 'agent-walkthrough.mp4');
@@ -97,7 +135,7 @@ fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 const authConfig: MultiRoleAuthConfig = {
   appUrl: APP_URL, loginUrl: LOGIN_URL, loginType: LOGIN_TYPE,
   username: APP_USERNAME, password: APP_PASSWORD, viewport: VIEWPORT,
-  tmpDir: path.resolve(__dirname, '../.tmp'), routeMap,
+  tmpDir: path.resolve(__dirname, '../.tmp'), routeMap, roleCredentials,
 };
 
 // ─── ffmpeg binary (Remotion's bundled copy, same discovery pattern as generate-voice.ts) ──
@@ -152,18 +190,27 @@ async function recordRole(
         : 'not applicable to this login type',
   };
 
-  const t0 = Date.now();
-  const page: Page = await liveCtx.newPage();
-  await page.goto(session.postLoginUrl, { waitUntil: 'domcontentloaded', timeout: 40_000 }).catch(() => {});
-  await page.waitForTimeout(1500);
-
+  // DiscoveryAgent.discover() crawls on its OWN throwaway pages within this same
+  // context — it never touches the `page` object we record. Recording `page` from
+  // before the crawl (the old order) left it sitting completely idle on the
+  // post-login screen for the crawl's entire duration, which for a page-heavy app
+  // can be minutes: confirmed live, an 18-page crawl left ~223s of a 271s recording
+  // as one static, unchanging frame before any real interaction ever appeared.
+  // Open and start recording `page` only once the crawl is done and the actual
+  // per-page interaction loop (the part worth watching) is about to begin.
   console.log(`     Crawling pages for "${role}" (maxPages=${MAX_PAGES_PER_ROLE})…`);
   const discovered: DiscoveredPage[] = await new DiscoveryAgent().discover(APP_URL, liveCtx as BrowserContext, {
     maxDepth: 3,
     maxPages: MAX_PAGES_PER_ROLE,
     seedUrls: Object.keys(routeMap),
+    excludePatterns: discoveryExcludePatterns,
   });
   console.log(`     Discovered ${discovered.length} page(s) for "${role}"`);
+
+  const t0 = Date.now();
+  const page: Page = await liveCtx.newPage();
+  await page.goto(session.postLoginUrl, { waitUntil: 'domcontentloaded', timeout: 40_000 }).catch(() => {});
+  await page.waitForTimeout(1500);
 
   // Multiple originally-distinct routes can land on the SAME real screen — typically
   // a route gated to a role this account doesn't have, silently redirected (client-side)
@@ -271,23 +318,81 @@ async function assembleWalkthrough(results: RoleRecordingResult[]): Promise<void
 
 // ─── Optional narration (deterministic templating from real interaction data) ──
 
+// p.pageId is DiscoveryAgent's internal randomUUID() — fine for unique filenames,
+// unlistenable if spoken aloud by TTS ("On b d e a e b 4 0 dash a 0 d e…"). Derive a
+// human-readable label from the page's actual URL path instead.
+const APP_BASE_PATH = new URL(APP_URL).pathname.replace(/\/$/, ''); // e.g. "/ClaimAndDenial"
+function isIdLikeSegment(seg: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(seg) // UUID
+    || /^\d{5,}$/.test(seg) // long numeric id (5+ digits — timestamps, large auto-increment ids)
+    || (/\d/.test(seg) && /^[0-9a-zA-Z]{16,}$/.test(seg)); // long alphanumeric hash-like id
+  // Deliberately NOT stripping short numeric segments (1-4 digits, e.g. "/devices/10").
+  // Confirmed live: stripping them collapsed 12 genuinely distinct device-detail
+  // pages into one generic "devices" label, giving them all the exact same
+  // narration line back to back — sounds like the same screen repeated 13 times,
+  // even though the recorded footage is 13 different real devices. A short
+  // number reads naturally aloud ("device 10"), unlike a UUID or a 9-digit id,
+  // so there's no listenability reason to drop it.
+}
+function urlToLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    // Hash-routed SPAs (no recognized framework — a plain '#/path' convention,
+    // see SPAFrameworkDetector's generic fallback) encode the actual route in
+    // the fragment, not pathname (pathname is always '/' for these). Reading
+    // pathname alone made every single page's narration say "On the home
+    // screen…", regardless of which of dozens of distinct real screens was
+    // actually showing — confirmed live against a hash-routed app.
+    const isRouteHash = parsed.hash.startsWith('#/') || parsed.hash.startsWith('#!/');
+    let path = isRouteHash ? parsed.hash.replace(/^#!?/, '') : parsed.pathname;
+    if (APP_BASE_PATH && path.startsWith(APP_BASE_PATH)) path = path.slice(APP_BASE_PATH.length);
+    // A hash-routed app's query string (e.g. a demo-identity `?u=demo`) lives INSIDE
+    // the fragment (`#/dashboard?u=demo`) — URL.hash returns it verbatim since '?'
+    // only starts a real query string when it appears before '#'. Confirmed live:
+    // left unstripped, this reads out loud as "On the dashboard question mark u
+    // equals demo screen…" and was already baked into synthesized narration audio.
+    path = path.split('?')[0];
+    path = path.replace(/^\/+|\/+$/g, '');
+    const words = path.split('/').filter(Boolean).filter(seg => !isIdLikeSegment(seg));
+    if (words.length === 0) return 'home';
+    return words.join(' ').replace(/[-_]/g, ' ');
+  } catch {
+    return 'this screen';
+  }
+}
+
 function buildNarrationSegments(results: RoleRecordingResult[]): { id: string; label: string; startSec: number; durationSec: number; text: string; enabled: true }[] {
   const segments: { id: string; label: string; startSec: number; durationSec: number; text: string; enabled: true }[] = [];
-  let cursor = 0;
+  // roleOffset accumulates each role's REAL recorded video length (title card +
+  // full flow-agent-<role>.mp4 duration), not a sum of narration-line durations.
+  // p.startSec/p.endSec are already real wall-clock offsets from that role's own
+  // t0 (see agentInteractionLoop.ts) — crawl time, per-page settle waits, and
+  // everything else NOT spent actively clicking/filling stays baked into the gaps
+  // between them. Using a separately-accumulated cursor here (summing only each
+  // page's own active-interaction duration) used to compress all of that real
+  // dead time out of the narration track, leaving it a small fraction of the
+  // actual video's length — which then got silently truncated by generate-voice
+  // .ts's `-shortest` merge, discarding most of the real recorded walkthrough.
+  let roleOffset = 0;
   const CARD_SEC = 3;
 
   for (const r of results) {
-    cursor += CARD_SEC; // skip past the role-transition card itself
+    roleOffset += CARD_SEC; // skip past the role-transition card itself
     for (const p of r.pageResults) {
       const pieces: string[] = [];
       if (p.filled > 0) pieces.push(`filled in ${p.filled} field${p.filled === 1 ? '' : 's'}`);
       if (p.clicked > 0) pieces.push(`explored ${p.clicked} control${p.clicked === 1 ? '' : 's'}`);
       const activity = pieces.length > 0 ? pieces.join(' and ') : 'reviewed the screen';
-      const text = `On ${p.pageId.replace(/[-_]/g, ' ')}, the agent ${activity}.`;
+      const label = urlToLabel(p.url);
+      const text = `On the ${label} screen, the agent ${activity}.`;
       const durationSec = Math.max(2, p.endSec - p.startSec);
-      segments.push({ id: `agent-${toSlug(r.role)}-${p.pageId}`, label: `${r.role} — ${p.pageId}`, startSec: cursor, durationSec, text, enabled: true });
-      cursor += durationSec;
+      segments.push({
+        id: `agent-${toSlug(r.role)}-${p.pageId}`, label: `${r.role} — ${label}`,
+        startSec: roleOffset + p.startSec, durationSec, text, enabled: true,
+      });
     }
+    const roleDurationSec = r.pageResults.length > 0 ? Math.max(...r.pageResults.map(p => p.endSec)) : 0;
+    roleOffset += roleDurationSec;
   }
   return segments;
 }
@@ -346,6 +451,11 @@ async function main(): Promise<void> {
 
   if (!APP_URL) { console.error('  ✗  APP_URL not set in .env'); process.exit(1); }
 
+  // Note: for LOGIN_TYPE=1 apps with only one real APP_USERNAME/APP_PASSWORD (no
+  // per-role credential mechanism in this script), every discovered role loops
+  // through the identical account/page set — each segment's content repeats,
+  // differing only by its role-transition title card. Kept intentionally (product
+  // decision) to match this tool's usual multi-segment video length/structure.
   const roles = LOGIN_TYPE === '0' ? ['Guest'] : discoverAllRoles(routeMap);
   if (roles.length === 0) {
     console.error('  ✗  No roles discovered from APP_ROUTE_MAP — nothing to record.');

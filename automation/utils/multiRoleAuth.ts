@@ -24,12 +24,21 @@ export interface MultiRoleAuthConfig {
   appUrl:    string;
   loginUrl:  string;
   loginType: '0' | '1' | '2';
+  /** Fallback single account — used as-is for LOGIN_TYPE=2 (Quick Access; these
+   *  fields are unused there) and for LOGIN_TYPE=1 apps with one shared login
+   *  across every "role" (e.g. one admin account, roles are just labels). */
   username:  string;
   password:  string;
   viewport:  { width: number; height: number };
   tmpDir:    string;
   /** Used only to pick a representative route for cached-session verification per role. */
   routeMap?: Record<string, string>;
+  /** LOGIN_TYPE=1 apps that have a genuinely SEPARATE real account per role
+   *  (distinct email/password, distinct server-side permissions) — as opposed
+   *  to one shared account whose "roles" are just descriptive labels. When a
+   *  role name has an entry here, its own username/password are used instead
+   *  of the top-level fallback. */
+  roleCredentials?: Record<string, { username: string; password: string }>;
 }
 
 export interface AcquiredSession {
@@ -78,6 +87,8 @@ async function tryHeadlessLogin(
       });
       roleMatchConfidence = result.roleMatchConfidence;
     } else {
+      const creds = (roleName && config.roleCredentials?.[roleName]) || { username: config.username, password: config.password };
+
       const emailSel = [
         'input[type="email"]', 'input[name="email"]', 'input[name="username"]',
         'input[placeholder*="email" i]', 'input[placeholder*="user" i]', 'input[type="text"]',
@@ -88,13 +99,13 @@ async function tryHeadlessLogin(
       await emailInput.click();
       await page.keyboard.press('Control+a');
       await page.keyboard.press('Delete');
-      await page.keyboard.type(config.username, { delay: 50 });
+      await page.keyboard.type(creds.username, { delay: 50 });
 
       const pwdInput = page.locator('input[type="password"]').first();
       await pwdInput.click();
       await page.keyboard.press('Control+a');
       await page.keyboard.press('Delete');
-      await page.keyboard.type(config.password, { delay: 50 });
+      await page.keyboard.type(creds.password, { delay: 50 });
 
       const submitSel = 'button[type="submit"], input[type="submit"], button:has-text("Login"), button:has-text("Sign In"), button:has-text("Log In"), button:has-text("Log in")';
       const submitCount = await page.locator(submitSel).count().catch(() => 0);
@@ -172,8 +183,21 @@ async function tryInteractiveLogin(
 
     if (config.loginType === '2') {
       const deadline = Date.now() + 180000;
-      while (Date.now() < deadline && await isQuickAccessScreenShowing(page, roleName)) {
+      let stillShowing = await isQuickAccessScreenShowing(page, roleName);
+      while (Date.now() < deadline && stillShowing) {
         await page.waitForTimeout(1000);
+        stillShowing = await isQuickAccessScreenShowing(page, roleName);
+      }
+      // The loop above exits BOTH when the picker genuinely resolved (real
+      // success) and when the 3-minute deadline simply ran out with nobody
+      // there to click (e.g. this environment has no attached display — the
+      // visible browser this function launches never got a human in front of
+      // it). Those two cases must not be conflated: without this check, a
+      // headless-environment run silently "succeeds" while still sitting on
+      // the login page, exactly like the fake-success bug already fixed once
+      // in record-app-clips.ts's own login fallback for a different trigger.
+      if (stillShowing) {
+        throw new Error('Interactive login timed out after 3 minutes — no one completed the Quick Access picker (is a display attached?).');
       }
     } else {
       await page.waitForSelector('input[type="password"]', { timeout: 20000 }).catch(() => {});

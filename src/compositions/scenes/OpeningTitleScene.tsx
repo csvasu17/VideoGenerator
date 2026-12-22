@@ -222,7 +222,7 @@ export const OpeningTitleScene: React.FC<OpeningTitleSceneProps> = ({
           textTransform: 'uppercase',
           opacity:       0.85,
         }}>
-          Building Intelligence
+          Enterprise Demo
         </span>
       </div>
 

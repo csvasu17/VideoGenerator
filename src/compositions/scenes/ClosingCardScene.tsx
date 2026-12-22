@@ -115,9 +115,6 @@ export const ClosingCardScene: React.FC<ClosingCardSceneProps> = ({
     extrapolateLeft: 'clamp', extrapolateRight: 'clamp',
   });
 
-  // ── Tagline (short motivational line above CTA) ────────────────────────────
-  const taglineOpacity = spring({ frame: frame - 36, fps, from: 0, to: 1, config: { damping: 10 } });
-
   // ── Normalise product name for display ────────────────────────────────────
   const displayName = data.productName
     ? data.productName.replace(/^the\s+/i, '').trim() || data.productName
@@ -202,7 +199,7 @@ export const ClosingCardScene: React.FC<ClosingCardSceneProps> = ({
           textTransform: 'uppercase',
           opacity:       0.80,
         }}>
-          Building Intelligence
+          Enterprise Demo
         </span>
       </div>
 
@@ -301,17 +298,6 @@ export const ClosingCardScene: React.FC<ClosingCardSceneProps> = ({
             })}
           </div>
         )}
-
-        {/* Tagline */}
-        <div style={{
-          opacity:   taglineOpacity,
-          fontSize:  18,
-          color:     TEXT_MUTED,
-          fontWeight:400,
-          letterSpacing: '0.2px',
-        }}>
-          Intelligent buildings.&nbsp; Predictive operations.&nbsp; Complete visibility.
-        </div>
 
         {/* CTA button */}
         <div style={{

@@ -129,12 +129,20 @@ export function classifyElement(
     return { category: 'risky-skip', reason: `matched destructive-action pattern "${denyHit}"`, matchedPattern: denyHit };
   }
 
+  // 2. Reveal widgets (tabs/accordions) take priority over the generic button-like
+  //    check below — a `<button role="tab">Analytics</button>` IS button-like, but its
+  //    label ("Analytics", "Schedule", …) will never match the generic safe-action verb
+  //    allowlist, so checking button-likeness first would wrongly risky-skip every tab.
+  if (signal.role === 'tab' || signal.role === 'menuitem') {
+    return { category: 'safe-reveal', reason: `reveal widget (role="${signal.role}")` };
+  }
+
   const isButtonLike =
     signal.tag === 'button' ||
     signal.role === 'button' ||
     (signal.tag === 'input' && (signal.inputType === 'submit' || signal.inputType === 'button'));
 
-  // 2. Hard default: a form-submit button inside a real <form> with fillable fields
+  // 3. Hard default: a form-submit button inside a real <form> with fillable fields
   //    is ALWAYS risky-skip, regardless of wording — backend-mutation risk concentrates
   //    at submission, and text alone can't reliably distinguish "safe filter apply" from
   //    "real mutation." <button> with no explicit type defaults to type=submit per HTML spec.
@@ -146,7 +154,7 @@ export function classifyElement(
     return { category: 'risky-skip', reason: 'form submit button — default skip (backend mutation risk concentrates at submission)' };
   }
 
-  // 3. Button-like elements NOT inside a form: allow only recognized safe action verbs.
+  // 4. Button-like elements NOT inside a form: allow only recognized safe action verbs.
   if (isButtonLike && !signal.insideForm) {
     const allowHit = matchesAny(combinedText, allowlist);
     if (allowHit) {
@@ -160,12 +168,12 @@ export function classifyElement(
     return { category: 'risky-skip', reason: 'ambiguous action — no allowlist match' };
   }
 
-  // 4. Fillable form fields.
+  // 5. Fillable form fields.
   if (signal.tag === 'input' || signal.tag === 'select' || signal.tag === 'textarea') {
     return { category: 'safe-fill', reason: 'fillable form field' };
   }
 
-  // 5. Links.
+  // 6. Links.
   if (signal.tag === 'a' && signal.href) {
     if (RISKY_HREF_PATTERNS.some(re => re.test(signal.href!))) {
       return { category: 'risky-skip', reason: 'href matches a risky pattern (logout/delete/mailto/tel/javascript)' };
@@ -174,12 +182,6 @@ export function classifyElement(
       return { category: 'risky-skip', reason: 'cross-origin link' };
     }
     return { category: 'safe-navigate', reason: 'same-origin link' };
-  }
-
-  // 6. Reveal widgets (tabs/accordions) — typically pre-tagged by the MVID merge in
-  //    interactionEnumerator.ts, but classified here too in case one reaches this path directly.
-  if (signal.role === 'tab' || signal.role === 'menuitem') {
-    return { category: 'safe-reveal', reason: `reveal widget (role="${signal.role}")` };
   }
 
   // 7. Any other clickable element with no denylist hit.

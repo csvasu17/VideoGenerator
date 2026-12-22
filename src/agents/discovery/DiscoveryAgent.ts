@@ -84,28 +84,12 @@ export class DiscoveryAgent implements IDiscoveryAgent {
     await this.interceptor.installOnContext(context);
 
     // ── RF9-2: Probe first page to detect framework + seed Next.js routes ───
+    // Detection MUST run before the initial queue entry and seed URLs are
+    // normalized below — both need to know isHashBased to decide whether a
+    // route's '#/path' fragment is a real route (keep it) or a same-page
+    // anchor (strip it). Running detection after would leave it permanently
+    // stuck at the UNKNOWN_DETECTION default for this call.
     let detection: SPADetectionResult = UNKNOWN_DETECTION;
-    const queue: QueueEntry[] = [{ url: normalizeUrl(startUrl, false), depth: 0, parentId: undefined }];
-    const visited = new Set<string>();
-
-    // ── Seed URLs: pre-populate BFS queue with explicitly known routes ───────
-    // Useful for SPAs where navigation links are JS-driven and not discoverable
-    // via link extraction alone (e.g. React Router sidebar items).
-    if (opts.seedUrls && opts.seedUrls.length > 0) {
-      for (const raw of opts.seedUrls) {
-        try {
-          // Resolve relative paths against the origin
-          const full = raw.startsWith('http')
-            ? raw
-            : new URL(raw, `${origin}/`).toString();
-          const normalized = normalizeUrl(full, false);
-          if (!visited.has(normalized) && !isExcluded(normalized, opts.excludePatterns)) {
-            queue.push({ url: normalized, depth: 1, parentId: undefined });
-          }
-        } catch { /* skip malformed seeds */ }
-      }
-    }
-
     const probePage = await context.newPage();
     try {
       await probePage.goto(startUrl, {
@@ -114,10 +98,68 @@ export class DiscoveryAgent implements IDiscoveryAgent {
       }).catch(() => {});
 
       detection = await this.spaDetector.detect(probePage);
+    } finally {
+      await probePage.close().catch(() => {});
+    }
 
-      // For Next.js, seed the queue with every static route from the manifest.
-      if (detection.framework === 'next.js') {
-        const manifestRoutes = await this.nextJsExtractor.extractRoutes(probePage, origin);
+    // Runtime sniffing (SPAFrameworkDetector) can only see isHashBased when
+    // the app has ALREADY written a '#/...' fragment into the URL by the time
+    // the probe page settles. Some hash-routed apps treat "no fragment" as an
+    // implicit alias for the root route and never rewrite the bare URL to
+    // include one — confirmed live: the probe's location.hash stayed empty on
+    // first load even though the app is genuinely hash-routed, so sniffing
+    // alone silently fell back to isHashBased=false and collapsed every
+    // seeded route to a single BFS node, same failure shape fixed once
+    // already for a different trigger. The caller's own seedUrls (from
+    // APP_ROUTE_MAP) are unambiguous ground truth when they're hash-shaped —
+    // no runtime guessing needed — so trust that over a negative sniff result.
+    const seedsLookHashBased = (opts.seedUrls ?? []).some(u => u.startsWith('#/') || u.startsWith('#!/'));
+    if (!detection.isHashBased && seedsLookHashBased) {
+      detection = { ...detection, isHashBased: true };
+    }
+
+    const queue: QueueEntry[] = [{ url: normalizeUrl(startUrl, detection.isHashBased), depth: 0, parentId: undefined }];
+    const visited = new Set<string>();
+
+    // ── Seed URLs: pre-populate BFS queue with explicitly known routes ───────
+    // Useful for SPAs where navigation links are JS-driven and not discoverable
+    // via link extraction alone (e.g. React Router sidebar items).
+    if (opts.seedUrls && opts.seedUrls.length > 0) {
+      // seedUrls (from APP_ROUTE_MAP) are leading-slash paths meant to be relative
+      // to the APP's own base URL (startUrl), e.g. "/rules" + "http://host/AppBase"
+      // = "http://host/AppBase/rules". Resolving against `origin` alone (bare
+      // scheme+host) instead silently drops any base path the app is deployed
+      // under: "/rules" resolved against "http://host/" became "http://host/rules"
+      // — a URL that doesn't exist — so every seeded route under a base path was
+      // silently failing and vanishing from the crawl. Confirmed live: an entire
+      // app section (Rules Administration + Master Data, 9 of 15 seed routes)
+      // never appeared in any recording because of this exact miscalculation.
+      //
+      // Hash-routed seeds (e.g. "#/rules") are NOT leading-slash paths, so they
+      // resolve as a fragment against appBase directly rather than through the
+      // leading-slash-stripping branch below.
+      const appBase = `${startUrl.replace(/\/$/, '')}/`;
+      for (const raw of opts.seedUrls) {
+        try {
+          const full = raw.startsWith('http')
+            ? raw
+            : raw.startsWith('#')
+              ? new URL(raw, appBase).toString()
+              : new URL(raw.replace(/^\//, ''), appBase).toString();
+          const normalized = normalizeUrl(full, detection.isHashBased);
+          if (!visited.has(normalized) && !isExcluded(normalized, opts.excludePatterns)) {
+            queue.push({ url: normalized, depth: 1, parentId: undefined });
+          }
+        } catch { /* skip malformed seeds */ }
+      }
+    }
+
+    // For Next.js, seed the queue with every static route from the manifest.
+    if (detection.framework === 'next.js') {
+      const manifestPage = await context.newPage();
+      try {
+        await manifestPage.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: opts.navigationTimeoutMs }).catch(() => {});
+        const manifestRoutes = await this.nextJsExtractor.extractRoutes(manifestPage, origin);
         for (const record of manifestRoutes) {
           if (record.isDynamic) continue; // can't navigate without a real param value
           try {
@@ -127,9 +169,9 @@ export class DiscoveryAgent implements IDiscoveryAgent {
             }
           } catch { /* skip bad path */ }
         }
+      } finally {
+        await manifestPage.close().catch(() => {});
       }
-    } finally {
-      await probePage.close().catch(() => {});
     }
 
     // ── BFS ─────────────────────────────────────────────────────────────────
@@ -189,6 +231,29 @@ export class DiscoveryAgent implements IDiscoveryAgent {
       // Wait up to 8 s for at least one <a href> to appear; if it never does
       // (e.g. login page with no nav links) we proceed with whatever is there.
       await page.waitForSelector('a[href]', { timeout: 8_000 }).catch(() => {});
+
+      // Some SPAs render a fully authenticated shell but silently bounce a hard
+      // page-load of a deep route back to a default page (e.g. dashboard) via a
+      // client-side-only route guard, even though the route genuinely exists and
+      // renders correctly when reached through the app's own in-page navigation.
+      // Left uncorrected, every such route collapses into one repeated "page" in
+      // the crawl (confirmed live: 11 of 12 candidate routes on one app all landed
+      // on the same dashboard URL and were discarded as duplicates). Try one
+      // client-side navigation (History API + popstate) before accepting we
+      // landed somewhere other than what was requested.
+      if (!detection.isHashBased) {
+        try {
+          const requestedPath = new URL(entry.url).pathname.replace(/\/$/, '');
+          const landedPath    = new URL(page.url()).pathname.replace(/\/$/, '');
+          if (landedPath !== requestedPath) {
+            await page.evaluate((p) => {
+              window.history.pushState({}, '', p);
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            }, requestedPath);
+            await page.waitForTimeout(1000);
+          }
+        } catch { /* not a path-based SPA that responds to popstate — keep original page */ }
+      }
 
       const finalUrl    = normalizeUrl(page.url(), detection.isHashBased);
       const httpStatus  = response?.status() ?? 0;

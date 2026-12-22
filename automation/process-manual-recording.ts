@@ -113,21 +113,22 @@ function normalize(rawPath: string): void {
   let ffmpeg = findFfmpegBin();
   console.log('  🎬  Normalizing uploaded video (resolution/fps/codec)…');
 
-  // Optional: crop out a fixed top strip (e.g. the browser tab/address bar, or an
-  // OS title bar) before scaling — common when the raw upload is a whole-window
-  // capture rather than a browser extension that captures only the page content.
-  // Pixel count is app/tool-specific, so it's operator-configured per product
-  // (JSON-in-env-var convention), not auto-detected.
+  // Optional: crop out a fixed top and/or bottom strip (browser tab/address bar,
+  // OS title bar, taskbar) before scaling — common when the raw upload is a whole-
+  // screen capture rather than a browser extension that captures only the page
+  // content. Pixel counts are app/tool-specific, so they're operator-configured per
+  // product (JSON-in-env-var convention), not auto-detected.
   const cropTopPx = parseInt(process.env['MANUAL_REC_CROP_TOP_PX'] ?? '0', 10) || 0;
+  const cropBottomPx = parseInt(process.env['MANUAL_REC_CROP_BOTTOM_PX'] ?? '0', 10) || 0;
   let videoFilter = 'scale=1920:1080';
-  if (cropTopPx > 0) {
+  if (cropTopPx > 0 || cropBottomPx > 0) {
     const cropFfmpeg = findCropCapableFfmpegBin();
     if (cropFfmpeg) {
       ffmpeg = cropFfmpeg;
-      videoFilter = `crop=iw:ih-${cropTopPx}:0:${cropTopPx},scale=1920:1080`;
-      console.log(`     Cropping top ${cropTopPx}px (chrome/title bar) using ${cropFfmpeg}`);
+      videoFilter = `crop=iw:ih-${cropTopPx + cropBottomPx}:0:${cropTopPx},scale=1920:1080`;
+      console.log(`     Cropping top ${cropTopPx}px / bottom ${cropBottomPx}px (chrome/title bar / taskbar) using ${cropFfmpeg}`);
     } else {
-      console.warn(`  ⚠️  MANUAL_REC_CROP_TOP_PX=${cropTopPx} set, but no full ffmpeg build with the 'crop' filter was found on this machine (Remotion's bundled ffmpeg doesn't include it). Skipping crop.`);
+      console.warn(`  ⚠️  MANUAL_REC_CROP_TOP_PX/MANUAL_REC_CROP_BOTTOM_PX set, but no full ffmpeg build with the 'crop' filter was found on this machine (Remotion's bundled ffmpeg doesn't include it). Skipping crop.`);
     }
   }
 
